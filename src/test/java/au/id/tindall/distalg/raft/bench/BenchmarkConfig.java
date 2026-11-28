@@ -22,6 +22,8 @@ public record BenchmarkConfig(
     public enum Storage {
         MEMORY,
         MMAP,
+        FFM,
+        FFM_SYNC,
         FSYNC
     }
 }

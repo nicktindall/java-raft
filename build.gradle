@@ -16,7 +16,7 @@ sonar {
 }
 
 jacoco {
-    toolVersion = '0.8.13'
+    toolVersion = '0.8.16'
 }
 
 jacocoTestReport {
@@ -27,7 +27,7 @@ jacocoTestReport {
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(21))
+        languageVersion.set(JavaLanguageVersion.of(27))
     }
 }
 

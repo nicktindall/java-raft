@@ -12,6 +12,7 @@ import au.id.tindall.distalg.raft.comms.TestInfrastructureFactory;
 import au.id.tindall.distalg.raft.comms.simulated.NetworkSimulation;
 import au.id.tindall.distalg.raft.elections.ElectionSchedulerFactory;
 import au.id.tindall.distalg.raft.log.LogFactory;
+import au.id.tindall.distalg.raft.log.storage.MemorySegmentLogStorage;
 import au.id.tindall.distalg.raft.log.storage.PersistentLogStorage;
 import au.id.tindall.distalg.raft.processors.ProcessorManagerFactoryImpl;
 import au.id.tindall.distalg.raft.processors.SleepStrategies;
@@ -133,6 +134,8 @@ public class RaftBenchmarkRunner {
             all.add(new BenchmarkConfig("sim-mem-c8-instant", Transport.SIMULATED, Storage.MEMORY, 3, 8, 32, 0, 0, 0, 0, warmupSeconds, measureSeconds));
             all.add(new BenchmarkConfig("sim-mem-c8-delay", Transport.SIMULATED, Storage.MEMORY, 3, 8, 32, 0, 0, 350, 1500, warmupSeconds, measureSeconds));
             all.add(new BenchmarkConfig("sim-mmap-c8-delay", Transport.SIMULATED, Storage.MMAP, 3, 8, 32, 0, 0, 350, 1500, warmupSeconds, measureSeconds));
+            all.add(new BenchmarkConfig("sim-ffm-c8-delay", Transport.SIMULATED, Storage.FFM, 3, 8, 32, 0, 0, 350, 1500, warmupSeconds, measureSeconds));
+            all.add(new BenchmarkConfig("sim-ffm-sync-c8-delay", Transport.SIMULATED, Storage.FFM_SYNC, 3, 8, 32, 0, 0, 350, 1500, warmupSeconds, measureSeconds));
             all.add(new BenchmarkConfig("sim-fsync-c8-delay", Transport.SIMULATED, Storage.FSYNC, 3, 8, 32, 0, 0, 350, 1500, warmupSeconds, measureSeconds));
             all.add(new BenchmarkConfig("sim-mem-c8-heavy-apply", Transport.SIMULATED, Storage.MEMORY, 3, 8, 4096, 500, 0, 350, 1500, warmupSeconds, measureSeconds));
             all.add(new BenchmarkConfig("sim-mem-5node-lagging", Transport.SIMULATED, Storage.MEMORY, 5, 8, 32, 0, 5000, 350, 1500, warmupSeconds, measureSeconds));
@@ -355,6 +358,22 @@ public class RaftBenchmarkRunner {
             Files.createDirectories(serverDir);
             if (storage == Storage.MMAP) {
                 return FileBasedPersistentState.create(IntegerIDSerializer.INSTANCE, serverDir, serverId);
+            }
+            if (storage == Storage.FFM || storage == Storage.FFM_SYNC) {
+                MemorySegmentLogStorage ffmLogStorage = new MemorySegmentLogStorage(
+                        IntegerIDSerializer.INSTANCE,
+                        serverDir.resolve("log"),
+                        20,
+                        storage == Storage.FFM_SYNC
+                );
+                return new FileBasedPersistentState<>(
+                        ffmLogStorage,
+                        serverDir.resolve("state"),
+                        seq -> serverDir.resolve("snapshot." + seq),
+                        serverDir.resolve("currentSnapshot"),
+                        IntegerIDSerializer.INSTANCE,
+                        serverId
+                );
             }
             // FSYNC: FileBasedPersistentState backed by PersistentLogStorage (FileChannel with SYNC)
             PersistentLogStorage syncLogStorage = new PersistentLogStorage(IntegerIDSerializer.INSTANCE, serverDir.resolve("log"));
