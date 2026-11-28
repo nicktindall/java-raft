@@ -10,6 +10,13 @@ import org.apache.logging.log4j.Logger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.StampedLock;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 import static java.lang.String.format;
 import static java.util.stream.IntStream.range;
@@ -23,7 +30,12 @@ public class Log implements SnapshotInstalledListener {
     private final List<EntryAppendedEventHandler> entryAppendedEventHandlers;
     private final List<CommitIndexAdvancedHandler> commitIndexAdvancedHandlers;
     private final LogStorage storage;
-    private int commitIndex;
+    private final StampedLock lock = new StampedLock();
+    private final ReentrantLock watermarkLock = new ReentrantLock();
+    private final Condition watermarkChanged = watermarkLock.newCondition();
+    private final AtomicInteger waiterCount = new AtomicInteger(0);
+    private volatile int commitIndex;
+    private volatile long truncationGeneration;
 
     public Log() {
         this(new InMemoryLogStorage());
@@ -59,50 +71,94 @@ public class Log implements SnapshotInstalledListener {
         if (prevLogIndex != 0 && hasEntry(prevLogIndex) == EntryStatus.AFTER_END) {
             throw new IllegalArgumentException(format("Attempted to append after index %s when length is %s", prevLogIndex, storage.size()));
         }
+        boolean mutated = false;
         for (int offset = 0; offset < newEntries.size(); offset++) {
             int appendIndex = prevLogIndex + 1 + offset;
-            appendEntry(appendIndex, newEntries.get(offset));
+            if (appendEntry(appendIndex, newEntries.get(offset))) {
+                mutated = true;
+            }
+        }
+        if (mutated) {
+            signalWaiters();
         }
     }
 
-    private void appendEntry(int appendIndex, LogEntry entry) {
-        final EntryStatus entryStatus = hasEntry(appendIndex);
-        switch (entryStatus) {
-            case BEFORE_START:
-                throw new AttemptToAppendBeforeCommitIndexException(appendIndex, null, entry);
-            case PRESENT:
-                final LogEntry entryAtIndex = getEntry(appendIndex);
-                if (entryAtIndex.getTerm().equals(entry.getTerm())) {
-                    // We already have this entry
-                    break;
-                } else {
-                    // The entry we have at that index was from a different term
-                    if (appendIndex <= this.commitIndex) {
-                        throw new AttemptToAppendBeforeCommitIndexException(appendIndex, entryAtIndex, entry);
+    private boolean appendEntry(int appendIndex, LogEntry entry) {
+        boolean appended = false;
+        long stamp = lock.writeLock();
+        try {
+            final EntryStatus entryStatus = hasEntryUnlocked(appendIndex);
+            switch (entryStatus) {
+                case BEFORE_START:
+                    throw new AttemptToAppendBeforeCommitIndexException(appendIndex, null, entry);
+                case PRESENT:
+                    final LogEntry entryAtIndex = storage.getEntry(appendIndex);
+                    if (entryAtIndex.getTerm().equals(entry.getTerm())) {
+                        // We already have this entry
+                        break;
+                    } else {
+                        // The entry we have at that index was from a different term
+                        if (appendIndex <= this.commitIndex) {
+                            throw new AttemptToAppendBeforeCommitIndexException(appendIndex, entryAtIndex, entry);
+                        }
+                        storage.truncate(appendIndex);
+                        truncationGeneration++;
                     }
-                    storage.truncate(appendIndex);
-                }
-                // fallthrough
-            case AFTER_END:
-                storage.add(appendIndex, entry);
-                notifyAppendedListeners(appendIndex);
-                break;
-            default:
-                throw new IllegalStateException("Unknown entry status: " + entryStatus);
+                    // fallthrough
+                case AFTER_END:
+                    storage.add(appendIndex, entry);
+                    appended = true;
+                    break;
+                default:
+                    throw new IllegalStateException("Unknown entry status: " + entryStatus);
+            }
+        } finally {
+            lock.unlockWrite(stamp);
         }
+        if (appended) {
+            notifyAppendedListeners(appendIndex);
+        }
+        return appended;
+    }
+
+    private EntryStatus hasEntryUnlocked(int index) {
+        validateIndex(index);
+        return storage.hasEntry(index);
     }
 
     class AttemptToAppendBeforeCommitIndexException extends IllegalStateException {
         public AttemptToAppendBeforeCommitIndexException(int appendIndex, LogEntry entryAtIndex, LogEntry entry) {
             super(format("Attempt made to truncate prior to commit index, this is a bug. appendIndex=%,d, commitIndex=%,d, prevIndex=%,d, entryAtIndex=%s, entry=%s",
-                    appendIndex, getCommitIndex(), getPrevIndex(), entryAtIndex, entry));
+                    appendIndex, getCommitIndex(), storage.getPrevIndex(), entryAtIndex, entry));
         }
     }
 
     public boolean containsPreviousEntry(int prevLogIndex, Term prevLogTerm) {
-        switch (hasEntry(prevLogIndex)) {
+        long stamp = lock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                boolean result = containsPreviousEntryUnlocked(prevLogIndex, prevLogTerm);
+                if (lock.validate(stamp)) {
+                    return result;
+                }
+            } catch (RuntimeException e) {
+                if (lock.validate(stamp)) {
+                    throw e;
+                }
+            }
+        }
+        stamp = lock.readLock();
+        try {
+            return containsPreviousEntryUnlocked(prevLogIndex, prevLogTerm);
+        } finally {
+            lock.unlockRead(stamp);
+        }
+    }
+
+    private boolean containsPreviousEntryUnlocked(int prevLogIndex, Term prevLogTerm) {
+        switch (hasEntryUnlocked(prevLogIndex)) {
             case PRESENT:
-                return getEntry(prevLogIndex).getTerm().equals(prevLogTerm);
+                return storage.getEntry(prevLogIndex).getTerm().equals(prevLogTerm);
             case BEFORE_START:
                 return storage.getPrevIndex() == prevLogIndex && storage.getPrevTerm().equals(prevLogTerm);
             default:
@@ -111,51 +167,74 @@ public class Log implements SnapshotInstalledListener {
     }
 
     public List<LogEntry> getEntries() {
-        return storage.getEntries();
+        return readOptimistically(LogStorage::getEntries);
     }
 
     public int getLastLogIndex() {
-        return storage.getLastLogIndex();
+        return readIntOptimistically(LogStorage::getLastLogIndex);
     }
 
     public int getNextLogIndex() {
-        return storage.getNextLogIndex();
+        return readIntOptimistically(LogStorage::getNextLogIndex);
     }
 
     public int getPrevIndex() {
-        return storage.getPrevIndex();
+        return readIntOptimistically(LogStorage::getPrevIndex);
     }
 
     public Term getPrevTerm() {
-        return storage.getPrevTerm();
+        return readOptimistically(LogStorage::getPrevTerm);
     }
 
     public Optional<Term> getLastLogTerm() {
-        return storage.getLastLogTerm();
+        return readOptimistically(LogStorage::getLastLogTerm);
     }
 
     public LogSummary getSummary() {
-        return new LogSummary(getLastLogTerm(), getLastLogIndex());
+        return readOptimistically(s -> new LogSummary(s.getLastLogTerm(), s.getLastLogIndex()));
     }
 
     public EntryStatus hasEntry(int index) {
         validateIndex(index);
-        return storage.hasEntry(index);
+        return readOptimistically(index, LogStorage::hasEntry);
     }
 
     public LogEntry getEntry(int index) {
         validateIndex(index);
-        return storage.getEntry(index);
+        return readOptimistically(index, LogStorage::getEntry);
     }
 
     public List<LogEntry> getEntries(int index, int limit) {
         validateIndex(index);
-        int toIndex = Math.min(storage.getNextLogIndex(), index + limit);
-        return storage.getEntries(index, toIndex);
+        long stamp = lock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                int toIndex = Math.min(storage.getNextLogIndex(), index + limit);
+                List<LogEntry> result = storage.getEntries(index, toIndex);
+                if (lock.validate(stamp)) {
+                    return result;
+                }
+            } catch (RuntimeException e) {
+                if (lock.validate(stamp)) {
+                    throw e;
+                }
+            }
+        }
+        stamp = lock.readLock();
+        try {
+            int toIndex = Math.min(storage.getNextLogIndex(), index + limit);
+            return storage.getEntries(index, toIndex);
+        } finally {
+            lock.unlockRead(stamp);
+        }
     }
 
     public int getCommitIndex() {
         return commitIndex;
+    }
+
+    public long getTruncationGeneration() {
+        return truncationGeneration;
     }
 
     public void advanceCommitIndex(int newCommitIndex) {
@@ -164,7 +243,114 @@ public class Log implements SnapshotInstalledListener {
                     .map(i -> i + 1)
                     .forEach(this::notifyCommittedListeners);
             this.commitIndex = newCommitIndex;
+            signalWaiters();
             notifyCommitIndexAdvancedListener(newCommitIndex);
+        }
+    }
+
+    public record Watermarks(int lastLogIndex, int commitIndex, long truncationGeneration) {
+    }
+
+    public Watermarks getWatermarks() {
+        return new Watermarks(getLastLogIndex(), this.commitIndex, this.truncationGeneration);
+    }
+
+    /**
+     * Blocks until {@code condition} is satisfied by the current {@link Watermarks}
+     * or {@code timeoutNanos} elapses. Returns the latest observed {@link Watermarks}.
+     */
+    public Watermarks awaitWatermarkChange(Predicate<Watermarks> condition, long timeoutNanos) throws InterruptedException {
+        Watermarks current = getWatermarks();
+        if (condition.test(current) || timeoutNanos <= 0L) {
+            return current;
+        }
+        watermarkLock.lock();
+        waiterCount.incrementAndGet();
+        try {
+            long remaining = timeoutNanos;
+            while (!condition.test(current = getWatermarks()) && remaining > 0L) {
+                remaining = watermarkChanged.awaitNanos(remaining);
+            }
+            return current;
+        } finally {
+            waiterCount.decrementAndGet();
+            watermarkLock.unlock();
+        }
+    }
+
+    private void signalWaiters() {
+        if (waiterCount.get() > 0) {
+            watermarkLock.lock();
+            try {
+                watermarkChanged.signalAll();
+            } finally {
+                watermarkLock.unlock();
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface StorageIntReader<T> {
+        T read(LogStorage storage, int index);
+    }
+
+    private int readIntOptimistically(ToIntFunction<LogStorage> reader) {
+        long stamp = lock.tryOptimisticRead();
+        if (stamp != 0L) {
+            int result = reader.applyAsInt(storage);
+            if (lock.validate(stamp)) {
+                return result;
+            }
+        }
+        stamp = lock.readLock();
+        try {
+            return reader.applyAsInt(storage);
+        } finally {
+            lock.unlockRead(stamp);
+        }
+    }
+
+    private <T> T readOptimistically(Function<LogStorage, T> reader) {
+        long stamp = lock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                T result = reader.apply(storage);
+                if (lock.validate(stamp)) {
+                    return result;
+                }
+            } catch (RuntimeException e) {
+                if (lock.validate(stamp)) {
+                    throw e;
+                }
+            }
+        }
+        stamp = lock.readLock();
+        try {
+            return reader.apply(storage);
+        } finally {
+            lock.unlockRead(stamp);
+        }
+    }
+
+    private <T> T readOptimistically(int index, StorageIntReader<T> reader) {
+        long stamp = lock.tryOptimisticRead();
+        if (stamp != 0L) {
+            try {
+                T result = reader.read(storage, index);
+                if (lock.validate(stamp)) {
+                    return result;
+                }
+            } catch (RuntimeException e) {
+                if (lock.validate(stamp)) {
+                    throw e;
+                }
+            }
+        }
+        stamp = lock.readLock();
+        try {
+            return reader.read(storage, index);
+        } finally {
+            lock.unlockRead(stamp);
         }
     }
 
@@ -216,9 +402,16 @@ public class Log implements SnapshotInstalledListener {
 
     @Override
     public void onSnapshotInstalled(Snapshot snapshot) {
-        if (snapshot.getLastIndex() > commitIndex) {
-            LOGGER.debug("Advancing commit index from {} to {} due to snapshot", commitIndex, snapshot.getLastIndex());
-            this.commitIndex = snapshot.getLastIndex();
+        long stamp = lock.writeLock();
+        try {
+            truncationGeneration++;
+            if (snapshot.getLastIndex() > commitIndex) {
+                LOGGER.debug("Advancing commit index from {} to {} due to snapshot", commitIndex, snapshot.getLastIndex());
+                this.commitIndex = snapshot.getLastIndex();
+            }
+        } finally {
+            lock.unlockWrite(stamp);
         }
+        signalWaiters();
     }
 }
