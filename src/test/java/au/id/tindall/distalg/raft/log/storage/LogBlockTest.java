@@ -13,6 +13,15 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static au.id.tindall.distalg.raft.util.RandomTestUtil.randomByteArray;
 import static au.id.tindall.distalg.raft.util.RandomTestUtil.randomIntValue;
@@ -115,6 +124,42 @@ class LogBlockTest {
         }
         for (int i = 1; i <= 30; i++) {
             assertThat(logBlock.readEntry(i)).usingRecursiveComparison().isEqualTo(deterministicEntryForIndex(i));
+        }
+    }
+
+    @Test
+    void supportsConcurrentReadsDuringWritesWithoutCorruption(@TempDir Path tempDir) throws Exception {
+        int totalEntries = 2_000;
+        byte[] payload = new byte[1024];
+        try (LogBlock concurrentBlock = new LogBlock(IntegerIDSerializer.INSTANCE, totalEntries,
+                new RandomAccessFile(tempDir.resolve("concurrent.block").toFile(), "rw"), 0)) {
+            AtomicBoolean writerDone = new AtomicBoolean(false);
+            CountDownLatch readersStarted = new CountDownLatch(8);
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                List<Future<Void>> readerFutures = new ArrayList<>();
+                for (int t = 0; t < 8; t++) {
+                    readerFutures.add(pool.submit(() -> {
+                        readersStarted.countDown();
+                        while (!writerDone.get()) {
+                            int count = concurrentBlock.getEntryCount();
+                            if (count > 0) {
+                                StateMachineCommandEntry latest = (StateMachineCommandEntry) concurrentBlock.readEntry(count);
+                                assertThat(latest.getTerm().getNumber()).isEqualTo(count);
+                                assertThat(latest.getClientId()).isEqualTo(count);
+                            }
+                        }
+                        return null;
+                    }));
+                }
+                assertThat(readersStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                for (int i = 1; i <= totalEntries; i++) {
+                    concurrentBlock.writeEntry(i, new StateMachineCommandEntry(new Term(i), i, i - 1, i, payload));
+                }
+                writerDone.set(true);
+                for (Future<Void> future : readerFutures) {
+                    future.get();
+                }
+            }
         }
     }
 

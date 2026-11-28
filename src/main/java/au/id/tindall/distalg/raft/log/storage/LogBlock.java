@@ -11,6 +11,9 @@ import org.apache.logging.log4j.Logger;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 
@@ -29,6 +32,7 @@ import static org.apache.logging.log4j.LogManager.getLogger;
 public class LogBlock implements Closeable {
 
     private static final Logger LOGGER = getLogger();
+    private static final VarHandle INT_VIEW = MethodHandles.byteBufferViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
 
     private static final int MAX_ENTRIES_INDEX = 0;
     private static final int PREV_INDEX_INDEX = MAX_ENTRIES_INDEX + Integer.BYTES;
@@ -125,16 +129,17 @@ public class LogBlock implements Closeable {
             throw new IllegalStateException("Entry block is full (already contains " + maxEntries + " entries)");
         }
         if (nextIndexToWrite == index) {
-            incrementEntryCount();
-            nextIndexToWrite++;
+            var writeView = mbb.duplicate();
+            writeView.position(nextPositionToWrite).putInt(-1); // placeholder for length
+            ByteBufferIO.wrap(idSerializer, writeView).writeStreamable(entry);
+            int length = writeView.position() - nextPositionToWrite;
+            mbb.putInt(nextPositionToWrite, length);
             mbb.putInt(nextIndexPosition, nextPositionToWrite);
             nextIndexPosition = nextIndexPosition + Integer.BYTES;
             mbb.putInt(nextIndexPosition, EOF);
-            mbb.position(nextPositionToWrite).putInt(-1); // placeholder for length
-            ByteBufferIO.wrap(idSerializer, mbb).writeStreamable(entry);
-            int length = mbb.position() - nextPositionToWrite;
-            mbb.putInt(nextPositionToWrite, length);
-            nextPositionToWrite = mbb.position();
+            nextPositionToWrite = writeView.position();
+            nextIndexToWrite++;
+            incrementEntryCount();
         } else {
             throw new IllegalArgumentException(format("Attempted to write %,d, next expected index is %,d", index, nextIndexToWrite));
         }
@@ -163,7 +168,7 @@ public class LogBlock implements Closeable {
                     index, lengthOfEntry, mbb.remaining()));
         }
         final int firstByte = startPosition + Integer.BYTES;
-        final ByteBufferIO streamingIO = ByteBufferIO.wrap(idSerializer, mbb);
+        final ByteBufferIO streamingIO = ByteBufferIO.wrap(idSerializer, mbb.duplicate());
         streamingIO.setReadPosition(firstByte);
         return streamingIO.readStreamable();
     }
@@ -194,11 +199,11 @@ public class LogBlock implements Closeable {
     }
 
     public int getEntryCount() {
-        return mbb.getInt(ENTRY_COUNT_INDEX);
+        return (int) INT_VIEW.getAcquire(mbb, ENTRY_COUNT_INDEX);
     }
 
     private void setEntryCount(int newValue) {
-        mbb.putInt(ENTRY_COUNT_INDEX, newValue);
+        INT_VIEW.setRelease(mbb, ENTRY_COUNT_INDEX, newValue);
     }
 
     private int startPositionOfEntry(int indexInFile) {
