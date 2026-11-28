@@ -85,3 +85,38 @@ tasks.register('longRunNetty', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = "au.id.tindall.distalg.raft.NettyLiveServerTest"
 }
+
+def configureRaftBenchTask = { JavaExec task, String defaultMode ->
+    task.dependsOn testClasses
+    task.classpath = sourceSets.test.runtimeClasspath
+    task.mainClass = "au.id.tindall.distalg.raft.bench.RaftBenchmarkRunner"
+    task.systemProperty("raftBench.mode", System.getProperty("raftBench.mode", defaultMode))
+    ["raftBench.warmupSeconds", "raftBench.measureSeconds", "raftBench.scenarios", "raftBench.output"].each { prop ->
+        def val = System.getProperty(prop)
+        if (val != null) {
+            task.systemProperty(prop, val)
+        }
+    }
+    def jfrFile = System.getProperty("raftBench.jfr")
+    if (jfrFile != null) {
+        task.jvmArgs("-XX:+FlightRecorder", "-XX:StartFlightRecording=disk=true,maxsize=128MB,filename=" + jfrFile)
+    }
+}
+
+tasks.register('raftBench', JavaExec) {
+    description = 'Run the repeatable Raft performance benchmark suite (simulated + Netty)'
+    group = 'verification'
+    configureRaftBenchTask(delegate, 'all')
+}
+
+tasks.register('raftBenchSimulated', JavaExec) {
+    description = 'Run the deterministic simulated-network Raft benchmark suite'
+    group = 'verification'
+    configureRaftBenchTask(delegate, 'simulated')
+}
+
+tasks.register('raftBenchNetty', JavaExec) {
+    description = 'Run the Netty-network Raft benchmark suite'
+    group = 'verification'
+    configureRaftBenchTask(delegate, 'netty')
+}
