@@ -35,10 +35,11 @@ class ExecutorServiceProcessGroupDriver implements Runnable {
             }
             LOGGER.debug("Processor for group {} ended gracefully", processorGroup.getGroup());
             processorGroup.finalise();
-            ThreadContext.clearAll();
         } catch (Throwable t) {
             LOGGER.error("Exception thrown by group executor", t);
             ExceptionUtil.rethrowErrors(t);
+        } finally {
+            ThreadContext.clearAll();
         }
     }
 
