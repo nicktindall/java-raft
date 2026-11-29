@@ -10,10 +10,10 @@ import au.id.tindall.distalg.raft.rpc.client.RegisterClientStatus;
 import au.id.tindall.distalg.raft.statemachine.CommandAppliedEventHandler;
 import au.id.tindall.distalg.raft.statemachine.CommandExecutor;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class PendingResponseRegistry {
 
@@ -24,7 +24,7 @@ public class PendingResponseRegistry {
     private final CommandExecutor commandExecutor;
 
     public PendingResponseRegistry(ClientSessionStore clientSessionStore, CommandExecutor commandExecutor) {
-        this.pendingResponses = new HashMap<>();
+        this.pendingResponses = new ConcurrentHashMap<>();
         this.clientSessionCreatedHandler = this::handleSessionCreated;
         this.clientSessionStore = clientSessionStore;
         this.commandAppliedEventHandler = this::handleCommandApplied;
@@ -55,8 +55,12 @@ public class PendingResponseRegistry {
     }
 
     private void failOutstandingResponses() {
-        pendingResponses.values().forEach(PendingResponse::fail);
-        pendingResponses.clear();
+        for (Integer key : pendingResponses.keySet()) {
+            PendingResponse<?> removed = pendingResponses.remove(key);
+            if (removed != null) {
+                removed.fail();
+            }
+        }
     }
 
     private void handleCommandApplied(int logIndex, int clientId, int lastResponseReceived, int sequenceNumber, byte[] commandResult) {
