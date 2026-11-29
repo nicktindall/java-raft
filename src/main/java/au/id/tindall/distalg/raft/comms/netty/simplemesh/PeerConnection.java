@@ -31,7 +31,7 @@ public class PeerConnection implements ConnectionManager.ConnectionSource, Close
 
     private static final Logger LOGGER = LogManager.getLogger();
     private static final int MAX_CONNECTION_ATTEMPTS = 10;
-    private static final int MESSAGE_BUFFER_SIZE = 10;
+    private static final int MESSAGE_BUFFER_SIZE = 256;
 
     private final int remoteId;
     private final Queue<Message> inboundMessages = new ConcurrentLinkedQueue<>();

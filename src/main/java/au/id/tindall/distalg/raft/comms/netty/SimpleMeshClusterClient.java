@@ -4,7 +4,6 @@ import au.id.tindall.distalg.raft.clusterclient.ClusterClient;
 import au.id.tindall.distalg.raft.comms.ConnectionClosedException;
 import au.id.tindall.distalg.raft.comms.netty.simplemesh.Message;
 import au.id.tindall.distalg.raft.comms.netty.simplemesh.Node;
-import au.id.tindall.distalg.raft.processors.SleepStrategies;
 import au.id.tindall.distalg.raft.processors.SleepStrategy;
 import au.id.tindall.distalg.raft.rpc.client.ClientRequestMessage;
 import au.id.tindall.distalg.raft.rpc.client.ClientResponseMessage;
@@ -35,10 +34,11 @@ public class SimpleMeshClusterClient implements ClusterClient<Integer>, Closeabl
     private final Map<Long, CompletableFuture<?>> responseFutures = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final SleepStrategy sleepStrategy = SleepStrategies.threadSleep();
+    private final SleepStrategy sleepStrategy;
 
-    public SimpleMeshClusterClient(Node localNode) {
+    public SimpleMeshClusterClient(Node localNode, SleepStrategy sleepStrategy) {
         this.localNode = localNode;
+        this.sleepStrategy = sleepStrategy;
         executor.submit(this::pollForMessages);
     }
 

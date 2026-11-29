@@ -345,7 +345,7 @@ public class RaftBenchmarkRunner {
                     config.maxNetworkDelayMicros(),
                     MICROSECONDS
             );
-            case NETTY -> new NettyTestClusterFactory();
+            case NETTY -> new NettyTestClusterFactory(SleepStrategies::yielding);
         };
     }
 

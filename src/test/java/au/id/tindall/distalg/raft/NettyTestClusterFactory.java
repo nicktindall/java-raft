@@ -6,6 +6,8 @@ import au.id.tindall.distalg.raft.comms.TestInfrastructureFactory;
 import au.id.tindall.distalg.raft.comms.netty.SimpleMeshCluster;
 import au.id.tindall.distalg.raft.comms.netty.SimpleMeshClusterClient;
 import au.id.tindall.distalg.raft.comms.netty.simplemesh.Node;
+import au.id.tindall.distalg.raft.processors.SleepStrategies;
+import au.id.tindall.distalg.raft.processors.SleepStrategy;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -13,11 +15,21 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 public class NettyTestClusterFactory implements TestInfrastructureFactory<Integer> {
 
     private final AtomicInteger clientIdCounter = new AtomicInteger(Integer.MAX_VALUE - 100_000);
     private final Set<String> activeNodeAddresses = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Supplier<SleepStrategy> clientSleepStrategySupplier;
+
+    public NettyTestClusterFactory() {
+        this(SleepStrategies::threadSleep);
+    }
+
+    public NettyTestClusterFactory(Supplier<SleepStrategy> clientSleepStrategySupplier) {
+        this.clientSleepStrategySupplier = clientSleepStrategySupplier;
+    }
 
     @Override
     public Cluster<Integer> createCluster(Integer serverId) {
@@ -63,7 +75,7 @@ public class NettyTestClusterFactory implements TestInfrastructureFactory<Intege
         final NodeResources clientResources = createNewNodeResources(clientIdCounter.incrementAndGet());
         clientResources.node().start();
         activeNodeAddresses.add(clientResources.localAddress());
-        return new SimpleMeshClusterClient(clientResources.node()) {
+        return new SimpleMeshClusterClient(clientResources.node(), clientSleepStrategySupplier.get()) {
             @Override
             public void close() {
                 super.close();

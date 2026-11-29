@@ -60,6 +60,7 @@ public class Node implements Closeable {
                     .channel(NioServerSocketChannel.class)
                     .childAttr(ConnectionManager.CONNECTION_TYPE, ConnectionManager.ConnectionType.INBOUND)
                     .childHandler(connectionManager)
+                    .childOption(ChannelOption.TCP_NODELAY, true)
                     .childOption(ChannelOption.SO_KEEPALIVE, true)
                     .childOption(ChannelOption.AUTO_READ, false);
 
