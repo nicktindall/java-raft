@@ -22,10 +22,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static au.id.tindall.distalg.raft.SerializationUtils.roundTripSerializeDeserialize;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
 import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -253,11 +253,9 @@ class ClientSessionStoreTest {
                 for (int r = 0; r < 4; r++) {
                     readers.add(pool.submit(reader));
                 }
-                assertThat(readersStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                awaitLatch(readersStarted);
                 writer.run();
-                for (Future<?> future : readers) {
-                    future.get(10, TimeUnit.SECONDS);
-                }
+                awaitFutures(readers);
             }
 
             for (int p = 1; p <= pinnedCount; p++) {
@@ -300,8 +298,7 @@ class ClientSessionStoreTest {
                 Future<?> togglerFuture = pool.submit(handlerToggler);
                 Future<?> creatorFuture = pool.submit(creator);
                 start.countDown();
-                creatorFuture.get(10, TimeUnit.SECONDS);
-                togglerFuture.get(10, TimeUnit.SECONDS);
+                awaitFutures(creatorFuture, togglerFuture);
             }
         }
     }

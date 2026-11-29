@@ -16,10 +16,10 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitBarrier;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
 import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -161,9 +161,7 @@ class ConfigurationTest {
                     futures.add(executor.submit(reader));
                 }
                 start.countDown();
-                for (Future<?> future : futures) {
-                    future.get();
-                }
+                awaitFutures(futures);
             }
         }
 
@@ -195,8 +193,7 @@ class ConfigurationTest {
 
                     Future<?> appenderFuture = executor.submit(appender);
                     Future<?> snapshotFuture = executor.submit(staleSnapshotInstaller);
-                    appenderFuture.get(10, TimeUnit.SECONDS);
-                    snapshotFuture.get(10, TimeUnit.SECONDS);
+                    awaitFutures(appenderFuture, snapshotFuture);
 
                     assertThat(configuration.getServers()).isEqualTo(newerServers);
                 }

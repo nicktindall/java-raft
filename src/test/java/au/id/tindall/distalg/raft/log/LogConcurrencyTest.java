@@ -20,6 +20,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFuture;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class LogConcurrencyTest {
@@ -57,11 +60,11 @@ class LogConcurrencyTest {
                 return log.awaitWatermarkChange(w -> w.commitIndex() > 0, TimeUnit.SECONDS.toNanos(5));
             });
 
-            assertThat(waiting.await(2, TimeUnit.SECONDS)).isTrue();
+            awaitLatch(waiting, 2, TimeUnit.SECONDS);
             Thread.sleep(20);
             log.advanceCommitIndex(2);
 
-            assertThat(future.get(2, TimeUnit.SECONDS).commitIndex()).isEqualTo(2);
+            assertThat(awaitFuture(future, 2, TimeUnit.SECONDS).commitIndex()).isEqualTo(2);
         }
     }
 
@@ -75,11 +78,11 @@ class LogConcurrencyTest {
                 return log.awaitWatermarkChange(w -> w.lastLogIndex() > 0, TimeUnit.SECONDS.toNanos(5));
             });
 
-            assertThat(waiting.await(2, TimeUnit.SECONDS)).isTrue();
+            awaitLatch(waiting, 2, TimeUnit.SECONDS);
             Thread.sleep(20);
             log.appendEntries(0, List.of(entry(TERM_1, 1)));
 
-            assertThat(future.get(2, TimeUnit.SECONDS).lastLogIndex()).isEqualTo(1);
+            assertThat(awaitFuture(future, 2, TimeUnit.SECONDS).lastLogIndex()).isEqualTo(1);
         }
     }
 
@@ -137,9 +140,7 @@ class LogConcurrencyTest {
             } finally {
                 writerDone.set(true);
             }
-            for (Future<?> reader : readers) {
-                reader.get(10, TimeUnit.SECONDS);
-            }
+            awaitFutures(readers);
             assertThat(log.getCommitIndex()).isEqualTo(committedTarget);
             assertThat(log.getTruncationGeneration()).isEqualTo(committedTarget);
         }

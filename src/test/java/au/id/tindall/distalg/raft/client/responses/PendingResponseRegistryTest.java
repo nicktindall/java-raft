@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitBarrier;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFuture;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
 import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentCaptor.forClass;
@@ -202,8 +204,7 @@ class PendingResponseRegistryTest {
                 Future<?> regFuture = pool.submit(registrar);
                 Future<?> compFuture = pool.submit(completer);
                 start.countDown();
-                regFuture.get(10, TimeUnit.SECONDS);
-                compFuture.get(10, TimeUnit.SECONDS);
+                awaitFutures(regFuture, compFuture);
             }
 
             for (int i = 2; i <= totalResponses; i += 2) {
@@ -213,7 +214,7 @@ class PendingResponseRegistryTest {
             for (int i = 1; i <= totalResponses; i++) {
                 CompletableFuture<ClientRequestResponse<Integer>> future = futures.get(i - 1);
                 assertThat(future).isDone();
-                ClientRequestResponse<Integer> response = future.get(1, TimeUnit.SECONDS);
+                ClientRequestResponse<Integer> response = awaitFuture(future, 1, TimeUnit.SECONDS);
                 assertThat(response.getStatus()).isEqualTo(ClientRequestStatus.OK);
             }
         }
@@ -245,12 +246,11 @@ class PendingResponseRegistryTest {
 
                     Future<?> compFuture = pool.submit(completer);
                     Future<?> dispFuture = pool.submit(disposer);
-                    compFuture.get(10, TimeUnit.SECONDS);
-                    dispFuture.get(10, TimeUnit.SECONDS);
+                    awaitFutures(compFuture, dispFuture);
 
                     for (CompletableFuture<ClientRequestResponse<Integer>> future : futures) {
                         assertThat(future).isDone();
-                        ClientRequestResponse<Integer> response = future.get(1, TimeUnit.SECONDS);
+                        ClientRequestResponse<Integer> response = awaitFuture(future, 1, TimeUnit.SECONDS);
                         assertThat(response.getStatus()).isIn(ClientRequestStatus.OK, ClientRequestStatus.NOT_LEADER);
                     }
                 }

@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
 import static au.id.tindall.distalg.raft.util.RandomTestUtil.randomByteArray;
 import static au.id.tindall.distalg.raft.util.RandomTestUtil.randomIntValue;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -169,9 +170,7 @@ class MemorySegmentLogBlockTest {
                 });
             }
             List<Future<Void>> futures = pool.invokeAll(tasks);
-            for (Future<Void> f : futures) {
-                f.get();
-            }
+            awaitFutures(futures);
         }
     }
 

@@ -20,9 +20,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static au.id.tindall.distalg.raft.util.RandomTestUtil.randomByteArray;
 import static au.id.tindall.distalg.raft.util.RandomTestUtil.randomIntValue;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -151,14 +152,15 @@ class LogBlockTest {
                         return null;
                     }));
                 }
-                assertThat(readersStarted.await(5, TimeUnit.SECONDS)).isTrue();
-                for (int i = 1; i <= totalEntries; i++) {
-                    concurrentBlock.writeEntry(i, new StateMachineCommandEntry(new Term(i), i, i - 1, i, payload));
+                awaitLatch(readersStarted);
+                try {
+                    for (int i = 1; i <= totalEntries; i++) {
+                        concurrentBlock.writeEntry(i, new StateMachineCommandEntry(new Term(i), i, i - 1, i, payload));
+                    }
+                } finally {
+                    writerDone.set(true);
                 }
-                writerDone.set(true);
-                for (Future<Void> future : readerFutures) {
-                    future.get();
-                }
+                awaitFutures(readerFutures);
             }
         }
     }

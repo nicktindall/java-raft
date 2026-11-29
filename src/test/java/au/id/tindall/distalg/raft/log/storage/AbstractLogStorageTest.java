@@ -22,7 +22,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -31,6 +30,8 @@ import java.util.stream.Stream;
 import static au.id.tindall.distalg.raft.log.EntryStatus.AFTER_END;
 import static au.id.tindall.distalg.raft.log.EntryStatus.BEFORE_START;
 import static au.id.tindall.distalg.raft.log.EntryStatus.PRESENT;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -303,12 +304,9 @@ abstract class AbstractLogStorageTest<L extends LogStorage> {
                     readers.add(pool.submit(reader));
                 }
 
-                assertThat(readersStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                awaitLatch(readersStarted);
                 writer.run();
-
-                for (Future<?> future : readers) {
-                    future.get(10, TimeUnit.SECONDS);
-                }
+                awaitFutures(readers);
             }
 
             assertThat(storage.getLastLogIndex()).isEqualTo(totalCommitted);
