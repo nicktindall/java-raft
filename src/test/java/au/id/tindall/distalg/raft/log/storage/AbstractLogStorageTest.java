@@ -15,8 +15,15 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -269,6 +276,90 @@ abstract class AbstractLogStorageTest<L extends LogStorage> {
             assertThat(storage.getPrevIndex()).isEqualTo(lastIndex);
             assertThat(storage.getLastLogIndex()).isEqualTo(lastIndex);
             assertThat(storage.getNextLogIndex()).isEqualTo(lastIndex + 1);
+        }
+    }
+
+    protected int concurrencyTestIterations() {
+        return 5_000;
+    }
+
+    @Nested
+    class Concurrency {
+
+        @Test
+        void supportsConcurrentReadsDuringAppendsTruncationsAndCompaction() throws Exception {
+            int totalCommitted = concurrencyTestIterations();
+            int snapshotInterval = Math.max(10, totalCommitted / 20);
+            AtomicBoolean writerDone = new AtomicBoolean(false);
+            AtomicInteger committed = new AtomicInteger(0);
+            CountDownLatch readersStarted = new CountDownLatch(8);
+
+            Runnable reader = readerTask(writerDone, committed, readersStarted);
+            Runnable writer = writerTask(totalCommitted, snapshotInterval, committed, writerDone);
+
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                List<Future<?>> readers = new ArrayList<>();
+                for (int r = 0; r < 8; r++) {
+                    readers.add(pool.submit(reader));
+                }
+
+                assertThat(readersStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                writer.run();
+
+                for (Future<?> future : readers) {
+                    future.get(10, TimeUnit.SECONDS);
+                }
+            }
+
+            assertThat(storage.getLastLogIndex()).isEqualTo(totalCommitted);
+            for (int i = storage.getFirstLogIndex(); i <= totalCommitted; i++) {
+                ClientRegistrationEntry entry = (ClientRegistrationEntry) storage.getEntry(i);
+                assertThat(entry.getClientId()).isEqualTo(i);
+            }
+        }
+
+        private Runnable readerTask(AtomicBoolean writerDone, AtomicInteger committed, CountDownLatch readersStarted) {
+            return () -> {
+                readersStarted.countDown();
+                while (!writerDone.get()) {
+                    int first = storage.getFirstLogIndex();
+                    int last = storage.getLastLogIndex();
+                    if (last >= first) {
+                        try {
+                            int committedSnapshot = committed.get();
+                            for (int idx = first; idx <= last; idx++) {
+                                ClientRegistrationEntry entry = (ClientRegistrationEntry) storage.getEntry(idx);
+                                if (idx <= committedSnapshot) {
+                                    assertThat(entry.getClientId()).isEqualTo(idx);
+                                } else {
+                                    assertThat(entry.getClientId()).isIn(idx, 10_000 + idx, 20_000 + idx);
+                                }
+                            }
+                            storage.getEntries(first, last + 1);
+                        } catch (IndexOutOfBoundsException expectedOnRacingCompactionOrTruncation) {
+                            // Expected when writer compacts head or truncates uncommitted tail mid-sweep
+                        }
+                    }
+                    Thread.onSpinWait();
+                }
+            };
+        }
+
+        private Runnable writerTask(int totalCommitted, int snapshotInterval, AtomicInteger committed, AtomicBoolean writerDone) {
+            return () -> {
+                for (int i = 1; i <= totalCommitted; i++) {
+                    // Append speculative tail, truncate it, then append final committed entry
+                    storage.add(i, new ClientRegistrationEntry(TERM, 10_000 + i));
+                    storage.add(i + 1, new ClientRegistrationEntry(TERM, 20_000 + i + 1));
+                    storage.truncate(i);
+                    storage.add(i, new ClientRegistrationEntry(TERM, i));
+                    committed.set(i);
+                    if (i > snapshotInterval && i % snapshotInterval == 0) {
+                        storage.installSnapshot(new InMemorySnapshot(i - 5, TERM, new ConfigurationEntry(TERM, Set.of(1, 2, 3))));
+                    }
+                }
+                writerDone.set(true);
+            };
         }
     }
 }

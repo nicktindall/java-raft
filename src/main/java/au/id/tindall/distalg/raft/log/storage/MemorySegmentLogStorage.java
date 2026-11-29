@@ -18,6 +18,7 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -46,6 +47,7 @@ public class MemorySegmentLogStorage implements LogStorage, Closeable {
     private final int truncationBuffer;
     private final int entriesPerBlock;
     private final boolean syncOnWrite;
+    private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
     private final NavigableMap<Integer, LogBlockHolder> logBlocks = new ConcurrentSkipListMap<>();
     private volatile Term prevTerm = Term.ZERO;
     private volatile int prevIndex;
@@ -69,99 +71,129 @@ public class MemorySegmentLogStorage implements LogStorage, Closeable {
 
     @Override
     public void add(int appendIndex, LogEntry entry) {
-        if (appendIndex != nextIndex.get()) {
-            throw new IllegalArgumentException(format("Attempted to append to index %,d when next index is %,d", appendIndex, nextIndex.get()));
+        rwLock.writeLock().lock();
+        try {
+            if (appendIndex != nextIndex.get()) {
+                throw new IllegalArgumentException(format("Attempted to append to index %,d when next index is %,d", appendIndex, nextIndex.get()));
+            }
+            writeEntry(appendIndex, entry);
+            nextIndex.incrementAndGet();
+        } finally {
+            rwLock.writeLock().unlock();
         }
-        writeEntry(appendIndex, entry);
-        nextIndex.incrementAndGet();
     }
 
     @Override
     public void truncate(int fromIndex) {
-        final EntryStatus entryStatus = hasEntry(fromIndex);
-        switch (entryStatus) {
-            case PRESENT:
-                int blockId = blockIdForIndex(fromIndex);
-                logBlocks.get(blockId).getLogBlock().truncate(fromIndex);
-                logBlocks.tailMap(blockId, false).values()
-                        .forEach(holder -> holder.getLogBlock().truncate(fromIndex));
-                nextIndex.set(fromIndex);
-                break;
-            case BEFORE_START:
-                throw new IndexOutOfBoundsException("Can't truncate from before prevIndex (fromIndex=" + fromIndex + ")");
-            case AFTER_END:
-                throw new IndexOutOfBoundsException("Can't truncate from after last index (fromIndex=" + fromIndex + ")");
-            default:
-                throw new IllegalStateException("Unexpected EntryStatus " + entryStatus);
+        rwLock.writeLock().lock();
+        try {
+            final EntryStatus entryStatus = hasEntry(fromIndex);
+            switch (entryStatus) {
+                case PRESENT:
+                    int blockId = blockIdForIndex(fromIndex);
+                    logBlocks.get(blockId).getLogBlock().truncate(fromIndex);
+                    logBlocks.tailMap(blockId, false).values()
+                            .forEach(holder -> holder.getLogBlock().truncate(fromIndex));
+                    nextIndex.set(fromIndex);
+                    break;
+                case BEFORE_START:
+                    throw new IndexOutOfBoundsException("Can't truncate from before prevIndex (fromIndex=" + fromIndex + ")");
+                case AFTER_END:
+                    throw new IndexOutOfBoundsException("Can't truncate from after last index (fromIndex=" + fromIndex + ")");
+                default:
+                    throw new IllegalStateException("Unexpected EntryStatus " + entryStatus);
+            }
+        } finally {
+            rwLock.writeLock().unlock();
         }
     }
 
     @Override
     public LogEntry getEntry(int index) {
-        return readEntry(index);
+        rwLock.readLock().lock();
+        try {
+            return readEntry(index);
+        } finally {
+            rwLock.readLock().unlock();
+        }
     }
 
     @Override
     public List<LogEntry> getEntries() {
-        List<LogEntry> entries = new ArrayList<>();
-        for (int i = getFirstLogIndex(); i <= getLastLogIndex(); i++) {
-            entries.add(readEntry(i));
+        rwLock.readLock().lock();
+        try {
+            List<LogEntry> entries = new ArrayList<>();
+            for (int i = getFirstLogIndex(); i <= getLastLogIndex(); i++) {
+                entries.add(readEntry(i));
+            }
+            return unmodifiableList(entries);
+        } finally {
+            rwLock.readLock().unlock();
         }
-        return unmodifiableList(entries);
     }
 
     @Override
     public List<LogEntry> getEntries(int fromIndexInclusive, int toIndexExclusive) {
-        validateIndex(fromIndexInclusive);
-        validateIndex(toIndexExclusive - 1);
-        List<LogEntry> entries = new ArrayList<>();
-        for (int i = fromIndexInclusive; i < toIndexExclusive; i++) {
-            entries.add(readEntry(i));
+        rwLock.readLock().lock();
+        try {
+            validateIndex(fromIndexInclusive);
+            validateIndex(toIndexExclusive - 1);
+            List<LogEntry> entries = new ArrayList<>();
+            for (int i = fromIndexInclusive; i < toIndexExclusive; i++) {
+                entries.add(readEntry(i));
+            }
+            return unmodifiableList(entries);
+        } finally {
+            rwLock.readLock().unlock();
         }
-        return unmodifiableList(entries);
     }
 
     @Override
     public void installSnapshot(Snapshot snapshot) {
         long startTime = System.nanoTime();
-        BufferedTruncationCalculator.TruncationDetails td = calculateTruncation(snapshot, this, truncationBuffer);
-        final List<Integer> blocksToDelete = logBlocks.entrySet().stream()
-                .filter(val -> lastIndexInBlockId(val.getValue().blockId) <= td.getNewPrevIndex())
-                .map(Map.Entry::getKey)
-                .toList();
-        if (!blocksToDelete.isEmpty()) {
-            final Optional<Integer> firstBlockToRetain = logBlocks.entrySet().stream()
-                    .filter(entry -> firstIndexInBlockId(entry.getValue().blockId) > td.getNewPrevIndex())
+        rwLock.writeLock().lock();
+        try {
+            BufferedTruncationCalculator.TruncationDetails td = calculateTruncation(snapshot, this, truncationBuffer);
+            final List<Integer> blocksToDelete = logBlocks.entrySet().stream()
+                    .filter(val -> lastIndexInBlockId(val.getValue().blockId) <= td.getNewPrevIndex())
                     .map(Map.Entry::getKey)
-                    .findFirst();
-            if (firstBlockToRetain.isPresent()) {
-                final LogBlockHolder firstBlockToRetainHolder = logBlocks.get(firstBlockToRetain.get());
-                Term newPrevTerm = readEntry(firstBlockToRetainHolder.getLogBlock().getPrevIndex()).getTerm();
-                firstBlockToRetainHolder.getLogBlock().setPrevTerm(newPrevTerm);
-            }
-            for (Integer btd : blocksToDelete) {
-                LogBlockHolder removed = logBlocks.remove(btd);
-                if (removed != null) {
-                    removed.delete();
+                    .toList();
+            if (!blocksToDelete.isEmpty()) {
+                final Optional<Integer> firstBlockToRetain = logBlocks.entrySet().stream()
+                        .filter(entry -> firstIndexInBlockId(entry.getValue().blockId) > td.getNewPrevIndex())
+                        .map(Map.Entry::getKey)
+                        .findFirst();
+                if (firstBlockToRetain.isPresent()) {
+                    final LogBlockHolder firstBlockToRetainHolder = logBlocks.get(firstBlockToRetain.get());
+                    Term newPrevTerm = readEntry(firstBlockToRetainHolder.getLogBlock().getPrevIndex()).getTerm();
+                    firstBlockToRetainHolder.getLogBlock().setPrevTerm(newPrevTerm);
                 }
+                for (Integer btd : blocksToDelete) {
+                    LogBlockHolder removed = logBlocks.remove(btd);
+                    if (removed != null) {
+                        removed.delete();
+                    }
+                }
+                if (logBlocks.isEmpty()) {
+                    final int blockIdForNewIndex = blockIdForIndex(td.getNewPrevIndex());
+                    final LogBlockHolder newFirstLogBlock = new LogBlockHolder(
+                            idSerializer,
+                            logDirectoryPath.resolve(filenameForPrevIndex(blockIdForNewIndex)),
+                            blockIdForNewIndex,
+                            td.getNewPrevIndex(),
+                            entriesPerBlock - (td.getNewPrevIndex() % entriesPerBlock),
+                            syncOnWrite
+                    );
+                    logBlocks.put(blockIdForNewIndex, newFirstLogBlock);
+                    newFirstLogBlock.getLogBlock().setPrevTerm(td.getNewPrevTerm());
+                    nextIndex.set(snapshot.getLastIndex() + 1);
+                }
+                MemorySegmentLogBlock firstBlock = logBlocks.firstEntry().getValue().getLogBlock();
+                prevIndex = firstBlock.getPrevIndex();
+                prevTerm = firstBlock.getPrevTerm();
             }
-            if (logBlocks.isEmpty()) {
-                final int blockIdForNewIndex = blockIdForIndex(td.getNewPrevIndex());
-                final LogBlockHolder newFirstLogBlock = new LogBlockHolder(
-                        idSerializer,
-                        logDirectoryPath.resolve(filenameForPrevIndex(blockIdForNewIndex)),
-                        blockIdForNewIndex,
-                        td.getNewPrevIndex(),
-                        entriesPerBlock - (td.getNewPrevIndex() % entriesPerBlock),
-                        syncOnWrite
-                );
-                logBlocks.put(blockIdForNewIndex, newFirstLogBlock);
-                newFirstLogBlock.getLogBlock().setPrevTerm(td.getNewPrevTerm());
-                nextIndex.set(snapshot.getLastIndex() + 1);
-            }
-            MemorySegmentLogBlock firstBlock = logBlocks.firstEntry().getValue().getLogBlock();
-            prevIndex = firstBlock.getPrevIndex();
-            prevTerm = firstBlock.getPrevTerm();
+        } finally {
+            rwLock.writeLock().unlock();
         }
 
         final long truncateDurationMicros = (System.nanoTime() - startTime) / 1_000;

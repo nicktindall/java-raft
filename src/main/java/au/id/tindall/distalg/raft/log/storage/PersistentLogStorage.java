@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static au.id.tindall.distalg.raft.log.storage.BufferedTruncationCalculator.calculateTruncation;
 import static au.id.tindall.distalg.raft.util.Closeables.closeQuietly;
@@ -41,10 +42,11 @@ public class PersistentLogStorage implements LogStorage {
     private final Path logFilePath;
     private final AtomicInteger nextIndex = new AtomicInteger(1);
     private final int truncationBuffer;
+    private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
     private FileChannel logFileChannel;
     private List<Long> entryEndIndex;
     private volatile int prevIndex = 0;
-    private Term prevTerm = Term.ZERO;
+    private volatile Term prevTerm = Term.ZERO;
 
     public PersistentLogStorage(IDSerializer idSerializer, Path logFilePath) {
         this(idSerializer, logFilePath, DEFAULT_TRUNCATION_BUFFER);
@@ -64,51 +66,75 @@ public class PersistentLogStorage implements LogStorage {
 
     @Override
     public void add(int appendIndex, LogEntry entry) {
-        if (appendIndex != nextIndex.get()) {
-            throw new IllegalArgumentException(format("Attempted to append to index %,d when next index is %,d", appendIndex, nextIndex.get()));
+        rwLock.writeLock().lock();
+        try {
+            if (appendIndex != nextIndex.get()) {
+                throw new IllegalArgumentException(format("Attempted to append to index %,d when next index is %,d", appendIndex, nextIndex.get()));
+            }
+            entryEndIndex.add(writeEntry(logFileChannel, entry));
+        } finally {
+            rwLock.writeLock().unlock();
         }
-        entryEndIndex.add(writeEntry(logFileChannel, entry));
     }
 
     @Override
     public void truncate(int fromIndex) {
+        rwLock.writeLock().lock();
         try {
             logFileChannel.truncate(startPositionOfEntry(fromIndex));
-            entryEndIndex = entryEndIndex.subList(0, fromIndex - getPrevIndex());
+            entryEndIndex = new ArrayList<>(entryEndIndex.subList(0, fromIndex - getPrevIndex()));
             nextIndex.set(fromIndex);
         } catch (IOException ex) {
             throw new UncheckedIOException("Error truncating log", ex);
+        } finally {
+            rwLock.writeLock().unlock();
         }
     }
 
     @Override
     public LogEntry getEntry(int index) {
-        return readEntry(index);
+        rwLock.readLock().lock();
+        try {
+            return readEntry(index);
+        } finally {
+            rwLock.readLock().unlock();
+        }
     }
 
     @Override
     public List<LogEntry> getEntries() {
-        List<LogEntry> entries = new ArrayList<>();
-        for (int i = getFirstLogIndex(); i <= getLastLogIndex(); i++) {
-            entries.add(readEntry(i));
+        rwLock.readLock().lock();
+        try {
+            List<LogEntry> entries = new ArrayList<>();
+            for (int i = getFirstLogIndex(); i <= getLastLogIndex(); i++) {
+                entries.add(readEntry(i));
+            }
+            return unmodifiableList(entries);
+        } finally {
+            rwLock.readLock().unlock();
         }
-        return unmodifiableList(entries);
     }
 
     @Override
     public List<LogEntry> getEntries(int fromIndexInclusive, int toIndexExclusive) {
-        validateIndex(fromIndexInclusive);
-        validateIndex(toIndexExclusive - 1);
-        List<LogEntry> entries = new ArrayList<>();
-        for (int i = fromIndexInclusive; i < toIndexExclusive; i++) {
-            entries.add(readEntry(i));
+        rwLock.readLock().lock();
+        try {
+            validateIndex(fromIndexInclusive);
+            validateIndex(toIndexExclusive - 1);
+            List<LogEntry> entries = new ArrayList<>();
+            for (int i = fromIndexInclusive; i < toIndexExclusive; i++) {
+                entries.add(readEntry(i));
+            }
+            return unmodifiableList(entries);
+        } finally {
+            rwLock.readLock().unlock();
         }
-        return unmodifiableList(entries);
     }
 
     @Override
     public void installSnapshot(Snapshot snapshot) {
         long startTime = System.nanoTime();
+        rwLock.writeLock().lock();
         try {
             BufferedTruncationCalculator.TruncationDetails td = calculateTruncation(snapshot, this, truncationBuffer);
             int firstIndexInLog = td.getNewPrevIndex() + 1;
@@ -131,6 +157,8 @@ public class PersistentLogStorage implements LogStorage {
             prevTerm = td.getNewPrevTerm();
         } catch (IOException e) {
             throw new IllegalStateException("Couldn't truncate log to install snapshot!", e);
+        } finally {
+            rwLock.writeLock().unlock();
         }
         LOGGER.debug("Took {}us to truncate head of log", (System.nanoTime() - startTime) / 1_000);
     }
@@ -147,7 +175,12 @@ public class PersistentLogStorage implements LogStorage {
 
     @Override
     public int size() {
-        return entryEndIndex.size() - 1;
+        rwLock.readLock().lock();
+        try {
+            return entryEndIndex.size() - 1;
+        } finally {
+            rwLock.readLock().unlock();
+        }
     }
 
     private long startPositionOfEntry(int index) {
