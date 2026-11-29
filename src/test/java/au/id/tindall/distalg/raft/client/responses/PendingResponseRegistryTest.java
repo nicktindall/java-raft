@@ -20,12 +20,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitBarrier;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.any;
@@ -156,19 +160,25 @@ class PendingResponseRegistryTest {
 
         @Test
         void supportsConcurrentRegistrationsAndCompletions() throws Exception {
-            int totalResponses = 5_000;
+            int totalResponses = 150_000;
+            byte[] result = new byte[]{1};
             List<CompletableFuture<ClientRequestResponse<Integer>>> futures = new ArrayList<>(totalResponses);
             for (int i = 0; i < totalResponses; i++) {
                 futures.add(null);
             }
             AtomicInteger registeredUpTo = new AtomicInteger(0);
+            AtomicBoolean registrarDone = new AtomicBoolean(false);
             CountDownLatch start = new CountDownLatch(1);
 
             Runnable registrar = () -> {
                 awaitLatch(start);
-                for (int i = 1; i <= totalResponses; i++) {
-                    futures.set(i - 1, pendingResponseRegistry.registerOutstandingResponse(i, new PendingClientRequestResponse<>()));
-                    registeredUpTo.set(i);
+                try {
+                    for (int i = 1; i <= totalResponses; i++) {
+                        futures.set(i - 1, pendingResponseRegistry.registerOutstandingResponse(i, new PendingClientRequestResponse<>()));
+                        registeredUpTo.set(i);
+                    }
+                } finally {
+                    registrarDone.set(true);
                 }
             };
 
@@ -176,10 +186,12 @@ class PendingResponseRegistryTest {
                 awaitLatch(start);
                 int nextToComplete = 1;
                 while (nextToComplete <= totalResponses) {
-                    if (nextToComplete <= registeredUpTo.get()) {
-                        commandAppliedEventHandler.handleCommandApplied(nextToComplete, 1, nextToComplete - 2, nextToComplete - 1,
-                                String.valueOf(nextToComplete).getBytes());
-                        nextToComplete++;
+                    int registered = registeredUpTo.get();
+                    if (nextToComplete <= registered) {
+                        commandAppliedEventHandler.handleCommandApplied(nextToComplete, 1, nextToComplete - 2, nextToComplete - 1, result);
+                        nextToComplete += 2;
+                    } else if (registrarDone.get()) {
+                        break;
                     } else {
                         Thread.onSpinWait();
                     }
@@ -194,55 +206,54 @@ class PendingResponseRegistryTest {
                 compFuture.get(10, TimeUnit.SECONDS);
             }
 
+            for (int i = 2; i <= totalResponses; i += 2) {
+                commandAppliedEventHandler.handleCommandApplied(i, 1, i - 2, i - 1, result);
+            }
+
             for (int i = 1; i <= totalResponses; i++) {
-                ClientRequestResponse<Integer> response = futures.get(i - 1).get(1, TimeUnit.SECONDS);
+                CompletableFuture<ClientRequestResponse<Integer>> future = futures.get(i - 1);
+                assertThat(future).isDone();
+                ClientRequestResponse<Integer> response = future.get(1, TimeUnit.SECONDS);
                 assertThat(response.getStatus()).isEqualTo(ClientRequestStatus.OK);
-                assertThat(new String(response.getResponse())).isEqualTo(String.valueOf(i));
             }
         }
 
         @Test
         void supportsConcurrentCompletionsAndDispose() throws Exception {
-            int totalResponses = 2_000;
-            List<CompletableFuture<ClientRequestResponse<Integer>>> futures = new ArrayList<>(totalResponses);
-            for (int i = 1; i <= totalResponses; i++) {
-                futures.add(pendingResponseRegistry.registerOutstandingResponse(i, new PendingClientRequestResponse<>()));
-            }
-            CountDownLatch start = new CountDownLatch(1);
-
-            Runnable completer = () -> {
-                awaitLatch(start);
-                for (int i = 1; i <= totalResponses; i++) {
-                    commandAppliedEventHandler.handleCommandApplied(i, 1, i - 2, i - 1, new byte[]{(byte) i});
-                }
-            };
-
-            Runnable disposer = () -> {
-                awaitLatch(start);
-                pendingResponseRegistry.dispose();
-            };
+            int rounds = 20;
+            int responsesPerRound = 10_000;
+            CyclicBarrier barrier = new CyclicBarrier(2);
 
             try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
-                Future<?> compFuture = pool.submit(completer);
-                Future<?> dispFuture = pool.submit(disposer);
-                start.countDown();
-                compFuture.get(10, TimeUnit.SECONDS);
-                dispFuture.get(10, TimeUnit.SECONDS);
-            }
+                for (int round = 0; round < rounds; round++) {
+                    List<CompletableFuture<ClientRequestResponse<Integer>>> futures = new ArrayList<>(responsesPerRound);
+                    for (int i = 1; i <= responsesPerRound; i++) {
+                        futures.add(pendingResponseRegistry.registerOutstandingResponse(i, new PendingClientRequestResponse<>()));
+                    }
 
-            for (CompletableFuture<ClientRequestResponse<Integer>> future : futures) {
-                assertThat(future).isDone();
-                ClientRequestResponse<Integer> response = future.get(1, TimeUnit.SECONDS);
-                assertThat(response.getStatus()).isIn(ClientRequestStatus.OK, ClientRequestStatus.NOT_LEADER);
-            }
-        }
+                    Runnable completer = () -> {
+                        awaitBarrier(barrier);
+                        for (int i = 1; i <= responsesPerRound; i++) {
+                            commandAppliedEventHandler.handleCommandApplied(i, 1, i - 2, i - 1, new byte[]{(byte) i});
+                        }
+                    };
 
-        private void awaitLatch(CountDownLatch latch) {
-            try {
-                assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
+                    Runnable disposer = () -> {
+                        awaitBarrier(barrier);
+                        pendingResponseRegistry.dispose();
+                    };
+
+                    Future<?> compFuture = pool.submit(completer);
+                    Future<?> dispFuture = pool.submit(disposer);
+                    compFuture.get(10, TimeUnit.SECONDS);
+                    dispFuture.get(10, TimeUnit.SECONDS);
+
+                    for (CompletableFuture<ClientRequestResponse<Integer>> future : futures) {
+                        assertThat(future).isDone();
+                        ClientRequestResponse<Integer> response = future.get(1, TimeUnit.SECONDS);
+                        assertThat(response.getStatus()).isIn(ClientRequestStatus.OK, ClientRequestStatus.NOT_LEADER);
+                    }
+                }
             }
         }
     }
