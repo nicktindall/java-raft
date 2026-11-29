@@ -14,12 +14,12 @@ import au.id.tindall.distalg.raft.statemachine.CommandAppliedEventHandler;
 import au.id.tindall.distalg.raft.statemachine.CommandExecutor;
 
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public class ClientSessionStore implements SnapshotInstalledListener {
 
@@ -29,12 +29,12 @@ public class ClientSessionStore implements SnapshotInstalledListener {
     private final EntryCommittedEventHandler clientRegistrationHandler;
     private final List<ClientSessionCreatedHandler> clientSessionCreatedHandlers;
     private final CommandAppliedEventHandler commandAppliedEventHandler;
-    private Map<Integer, ClientSession> activeSessions;
+    private volatile Map<Integer, ClientSession> activeSessions;
 
     public ClientSessionStore(int maxSessions) {
         this.maxSessions = maxSessions;
-        this.activeSessions = new HashMap<>();
-        this.clientSessionCreatedHandlers = new ArrayList<>();
+        this.activeSessions = new ConcurrentHashMap<>();
+        this.clientSessionCreatedHandlers = new CopyOnWriteArrayList<>();
         this.clientRegistrationHandler = this::handleClientRegistrations;
         this.commandAppliedEventHandler = this::recordAppliedCommand;
     }
@@ -120,7 +120,7 @@ public class ClientSessionStore implements SnapshotInstalledListener {
     public void replaceSessions(byte[] sessions) {
         final ByteBufferIO byteBufferIO = ByteBufferIO.wrap(UnsupportedIDSerializer.INSTANCE, sessions);
         activeSessions = byteBufferIO.readMap(
-                HashMap::newHashMap,
+                ConcurrentHashMap::new,
                 StreamingInput::readInteger,
                 StreamingInput::readStreamable
         );

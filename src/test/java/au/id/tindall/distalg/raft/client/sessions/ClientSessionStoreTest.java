@@ -16,7 +16,17 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import static au.id.tindall.distalg.raft.SerializationUtils.roundTripSerializeDeserialize;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitLatch;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.verify;
@@ -198,5 +208,101 @@ class ClientSessionStoreTest {
         session.recordAppliedCommand(3, 7, RandomTestUtil.randomByteArray());
         assertThat(roundTripSerializeDeserialize(session, IntegerIDSerializer.INSTANCE))
                 .usingRecursiveComparison().isEqualTo(session);
+    }
+
+    @Nested
+    class Concurrency {
+
+        @Test
+        void supportsConcurrentHasSessionReadsDuringCreationsEvictionsAndSnapshotReplace() throws Exception {
+            int maxSessions = 10_000;
+            int totalSessions = 30_000;
+            int pinnedCount = 64;
+            ClientSessionStore store = new ClientSessionStore(maxSessions);
+            for (int p = 1; p <= pinnedCount; p++) {
+                store.createSession(Integer.MAX_VALUE, -p);
+            }
+            AtomicBoolean writerDone = new AtomicBoolean(false);
+            CountDownLatch readersStarted = new CountDownLatch(4);
+
+            Runnable reader = () -> {
+                readersStarted.countDown();
+                while (!writerDone.get()) {
+                    for (int p = 1; p <= pinnedCount; p++) {
+                        assertThat(store.hasSession(-p)).isTrue();
+                    }
+                    Thread.onSpinWait();
+                }
+            };
+
+            Runnable writer = () -> {
+                try {
+                    for (int i = 1; i <= totalSessions; i++) {
+                        store.createSession(i, i);
+                        if (i % 5_000 == 0) {
+                            store.replaceSessions(store.serializeSessions());
+                        }
+                    }
+                } finally {
+                    writerDone.set(true);
+                }
+            };
+
+            try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+                List<Future<?>> readers = new ArrayList<>();
+                for (int r = 0; r < 4; r++) {
+                    readers.add(pool.submit(reader));
+                }
+                assertThat(readersStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                writer.run();
+                for (Future<?> future : readers) {
+                    future.get(10, TimeUnit.SECONDS);
+                }
+            }
+
+            for (int p = 1; p <= pinnedCount; p++) {
+                assertThat(store.hasSession(-p)).isTrue();
+            }
+            for (int id = totalSessions - (maxSessions - pinnedCount) + 1; id <= totalSessions; id++) {
+                assertThat(store.hasSession(id)).isTrue();
+            }
+            assertThat(store.hasSession(1)).isFalse();
+        }
+
+        @Test
+        void supportsConcurrentHandlerRegistrationDuringSessionCreation() throws Exception {
+            int totalSessions = 2_000;
+            ClientSessionStore store = new ClientSessionStore(64);
+            AtomicBoolean writerDone = new AtomicBoolean(false);
+            CountDownLatch start = new CountDownLatch(1);
+
+            Runnable handlerToggler = () -> {
+                awaitLatch(start);
+                while (!writerDone.get()) {
+                    ClientSessionCreatedHandler handler = (logIndex, clientId) -> {};
+                    store.addClientSessionCreatedHandler(handler);
+                    store.removeClientSessionCreatedHandler(handler);
+                }
+            };
+
+            Runnable creator = () -> {
+                awaitLatch(start);
+                try {
+                    for (int i = 1; i <= totalSessions; i++) {
+                        store.createSession(i, i);
+                    }
+                } finally {
+                    writerDone.set(true);
+                }
+            };
+
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                Future<?> togglerFuture = pool.submit(handlerToggler);
+                Future<?> creatorFuture = pool.submit(creator);
+                start.countDown();
+                creatorFuture.get(10, TimeUnit.SECONDS);
+                togglerFuture.get(10, TimeUnit.SECONDS);
+            }
+        }
     }
 }
