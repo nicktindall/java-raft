@@ -84,6 +84,14 @@ public class ServerStateFactory<I> implements Closeable {
         return clientSessionStore;
     }
 
+    public Log getLog() {
+        return log;
+    }
+
+    public CommandExecutor getCommandExecutor() {
+        return commandExecutor;
+    }
+
     @Override
     public void close() {
         closeQuietly(electionScheduler);

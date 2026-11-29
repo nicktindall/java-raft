@@ -1,9 +1,5 @@
 package au.id.tindall.distalg.raft.client.sessions;
 
-import au.id.tindall.distalg.raft.log.EntryCommittedEventHandler;
-import au.id.tindall.distalg.raft.log.Log;
-import au.id.tindall.distalg.raft.log.entries.ClientRegistrationEntry;
-import au.id.tindall.distalg.raft.log.entries.LogEntry;
 import au.id.tindall.distalg.raft.serialisation.ByteBufferIO;
 import au.id.tindall.distalg.raft.serialisation.StreamingInput;
 import au.id.tindall.distalg.raft.serialisation.StreamingOutput;
@@ -26,7 +22,6 @@ public class ClientSessionStore implements SnapshotInstalledListener {
     private static final Comparator<ClientSession> LAST_INTERACTION_COMPARATOR =
             Comparator.comparing(ClientSession::getLastInteractionLogIndex);
     private final int maxSessions;
-    private final EntryCommittedEventHandler clientRegistrationHandler;
     private final List<ClientSessionCreatedHandler> clientSessionCreatedHandlers;
     private final CommandAppliedEventHandler commandAppliedEventHandler;
     private volatile Map<Integer, ClientSession> activeSessions;
@@ -35,7 +30,6 @@ public class ClientSessionStore implements SnapshotInstalledListener {
         this.maxSessions = maxSessions;
         this.activeSessions = new ConcurrentHashMap<>();
         this.clientSessionCreatedHandlers = new CopyOnWriteArrayList<>();
-        this.clientRegistrationHandler = this::handleClientRegistrations;
         this.commandAppliedEventHandler = this::recordAppliedCommand;
     }
 
@@ -77,26 +71,12 @@ public class ClientSessionStore implements SnapshotInstalledListener {
         commandExecutor.addCommandAppliedEventHandler(this.commandAppliedEventHandler);
     }
 
-    public void startListeningForClientRegistrations(Log log) {
-        log.addEntryCommittedEventHandler(clientRegistrationHandler);
-    }
-
-    public void stopListeningForClientRegistrations(Log log) {
-        log.removeEntryCommittedEventHandler(clientRegistrationHandler);
-    }
-
     public void addClientSessionCreatedHandler(ClientSessionCreatedHandler clientSessionCreatedHandler) {
         this.clientSessionCreatedHandlers.add(clientSessionCreatedHandler);
     }
 
     public void removeClientSessionCreatedHandler(ClientSessionCreatedHandler clientSessionCreatedHandler) {
         this.clientSessionCreatedHandlers.remove(clientSessionCreatedHandler);
-    }
-
-    private void handleClientRegistrations(int index, LogEntry logEntry) {
-        if (logEntry instanceof ClientRegistrationEntry) {
-            createSession(index, ((ClientRegistrationEntry) logEntry).getClientId());
-        }
     }
 
     public Optional<byte[]> getCommandResult(int clientId, int clientSequenceNumber) {

@@ -1,9 +1,5 @@
 package au.id.tindall.distalg.raft.client.sessions;
 
-import au.id.tindall.distalg.raft.log.EntryCommittedEventHandler;
-import au.id.tindall.distalg.raft.log.Log;
-import au.id.tindall.distalg.raft.log.Term;
-import au.id.tindall.distalg.raft.log.entries.ClientRegistrationEntry;
 import au.id.tindall.distalg.raft.serialisation.IntegerIDSerializer;
 import au.id.tindall.distalg.raft.statemachine.CommandAppliedEventHandler;
 import au.id.tindall.distalg.raft.statemachine.CommandExecutor;
@@ -39,8 +35,6 @@ class ClientSessionStoreTest {
     private static final byte[] RESULT = "result".getBytes();
     private ClientSessionStore clientSessionStore;
 
-    @Mock
-    private Log log;
     @Mock
     private ClientSessionCreatedHandler clientSessionCreatedHandler;
     @Mock
@@ -101,29 +95,6 @@ class ClientSessionStoreTest {
         assertThat(clientSessionStore.getCommandResult(1, 0)).isEmpty();
         assertThat(clientSessionStore.getCommandResult(1, 1)).isEmpty();
         assertThat(clientSessionStore.getCommandResult(1, 2)).contains(RESULT);
-    }
-
-    @Test
-    void shouldStartListeningForClientRegistrations() {
-        clientSessionStore.startListeningForClientRegistrations(log);
-
-        var eventHandler = ArgumentCaptor.forClass(EntryCommittedEventHandler.class);
-        verify(log).addEntryCommittedEventHandler(eventHandler.capture());
-
-        eventHandler.getValue().entryCommitted(100, new ClientRegistrationEntry(new Term(3), 100));
-
-        assertThat(clientSessionStore.hasSession(100)).isTrue();
-    }
-
-    @Test
-    void shouldStopListeningForClientRegistrations() {
-        clientSessionStore.startListeningForClientRegistrations(log);
-
-        var eventHandler = ArgumentCaptor.forClass(EntryCommittedEventHandler.class);
-        verify(log).addEntryCommittedEventHandler(eventHandler.capture());
-
-        clientSessionStore.stopListeningForClientRegistrations(log);
-        verify(log).removeEntryCommittedEventHandler(eventHandler.getValue());
     }
 
     @Test

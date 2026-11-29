@@ -147,16 +147,4 @@ class ServerFactoryTest {
                         processorManager)
         );
     }
-
-    @Test
-    void startsListeningForClientRegistrations() {
-        serverFactory.create(persistentState, Set.of(SERVER_ID, OTHER_SERVER_ID));
-        verify(clientSessionStore).startListeningForClientRegistrations(log);
-    }
-
-    @Test
-    void startsListeningForCommittedStateMachineCommands() {
-        serverFactory.create(persistentState, Set.of(SERVER_ID, OTHER_SERVER_ID));
-        verify(commandExecutor).startListeningForCommittedCommands(log);
-    }
 }

@@ -22,6 +22,7 @@ import au.id.tindall.distalg.raft.serverstates.ServerState;
 import au.id.tindall.distalg.raft.serverstates.ServerStateFactory;
 import au.id.tindall.distalg.raft.serverstates.ServerStateType;
 import au.id.tindall.distalg.raft.state.PersistentState;
+import au.id.tindall.distalg.raft.statemachine.ApplyProcessor;
 import au.id.tindall.distalg.raft.statemachine.StateMachine;
 import org.apache.logging.log4j.Logger;
 
@@ -45,6 +46,7 @@ public class ServerImpl<I> implements Server<I>, Closeable {
     private ServerState<I> state;
     private ProcessorController inboxProcessorController;
     private ProcessorController electionTimeoutProcessorController;
+    private ProcessorController applyProcessorController;
 
     public ServerImpl(PersistentState<I> persistentState, ServerStateFactory<I> serverStateFactory, StateMachine stateMachine, Cluster<I> cluster,
                       ElectionScheduler electionScheduler, ProcessorManager<RaftProcessorGroup> processorManager) {
@@ -73,6 +75,7 @@ public class ServerImpl<I> implements Server<I>, Closeable {
         }
         inboxProcessorController = processorManager.runProcessor(new InboxProcessor<>(this, cluster, this::initialise, this::terminate));
         electionTimeoutProcessorController = processorManager.runProcessor(new ElectionTimeoutProcessor<>(this));
+        applyProcessorController = processorManager.runProcessor(new ApplyProcessor(serverStateFactory.getLog(), serverStateFactory.getCommandExecutor()));
     }
 
     @Override
@@ -84,6 +87,8 @@ public class ServerImpl<I> implements Server<I>, Closeable {
         inboxProcessorController = null;
         electionTimeoutProcessorController.stopAndWait();
         electionTimeoutProcessorController = null;
+        applyProcessorController.stopAndWait();
+        applyProcessorController = null;
     }
 
     private void initialise() {

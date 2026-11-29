@@ -82,11 +82,9 @@ public class ServerFactory<I> {
     public Server<I> create(PersistentState<I> persistentState, Set<I> initialPeers, SnapshotHeuristic snapshotHeuristic) {
         Log log = logFactory.createLog(persistentState.getLogStorage());
         ClientSessionStore clientSessionStore = clientSessionStoreFactory.create(maxClientSessions);
-        clientSessionStore.startListeningForClientRegistrations(log);
         StateMachine stateMachine = stateMachineFactory.createStateMachine();
         Snapshotter snapshotter = snapshotterFactory.create(log, clientSessionStore, stateMachine, persistentState, snapshotHeuristic);
         CommandExecutor commandExecutor = commandExecutorFactory.createCommandExecutor(stateMachine, clientSessionStore, snapshotter);
-        commandExecutor.startListeningForCommittedCommands(log);
         ElectionScheduler electionScheduler = electionSchedulerFactory.createElectionScheduler(persistentState.getId());
         Cluster<I> cluster = clusterFactory.createCluster(persistentState.getId());
         final Configuration<I> configuration = new Configuration<>(persistentState.getId(), initialPeers, electionTimeout);
