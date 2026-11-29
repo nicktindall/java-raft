@@ -60,16 +60,17 @@ public class SimpleMeshClusterClient implements ClusterClient<Integer>, Closeabl
         try {
             while (!closed.get()) {
                 Optional<Message> poll = localNode.poll();
-                poll.ifPresent(message -> {
-                    MessageEnvelope envelope = (MessageEnvelope) message.message();
-                    CompletableFuture completableFuture = responseFutures.get(envelope.correlationId());
+                if (poll.isPresent()) {
+                    MessageEnvelope envelope = (MessageEnvelope) poll.get().message();
+                    CompletableFuture completableFuture = responseFutures.remove(envelope.correlationId());
                     if (completableFuture != null) {
                         completableFuture.complete(envelope.message());
                     } else {
                         LOGGER.warn("No matching response future: correlationId={}, message={}", envelope.correlationId(), envelope.message());
                     }
-                });
-                sleepStrategy.sleep();
+                } else {
+                    sleepStrategy.sleep();
+                }
             }
         } catch (Throwable t) {
             LOGGER.error("pollForMessages failed", t);
