@@ -8,11 +8,19 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitBarrier;
+import static au.id.tindall.distalg.raft.util.ConcurrencyTestUtil.awaitFutures;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -127,6 +135,52 @@ abstract class PersistentStateContractTest {
             assertThat(persistentState.getCurrentSnapshot().get().getLastIndex()).isEqualTo(123);
             persistentState.setCurrentSnapshot(createSnapshot(45, new Term(3)));
             assertThat(persistentState.getCurrentSnapshot().get().getLastIndex()).isEqualTo(123);
+        }
+
+        @Test
+        void willNeverRegressCurrentSnapshotUnderConcurrentInstalls() throws Exception {
+            int rounds = 200;
+            CyclicBarrier barrier = new CyclicBarrier(2);
+            AtomicInteger lastObservedByListener = new AtomicInteger(0);
+            persistentState.addSnapshotInstalledListener(snapshot -> {
+                Thread.yield();
+                int previous = lastObservedByListener.getAndSet(snapshot.getLastIndex());
+                assertThat(snapshot.getLastIndex()).isGreaterThan(previous);
+            });
+
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                for (int r = 0; r < rounds; r++) {
+                    int olderIndex = 2 * r + 1;
+                    int newerIndex = 2 * r + 2;
+                    Snapshot olderSnapshot = createSnapshot(olderIndex, new Term(1));
+                    Snapshot newerSnapshot = createSnapshot(newerIndex, new Term(1));
+
+                    Runnable installOlder = () -> {
+                        awaitBarrier(barrier);
+                        try {
+                            persistentState.setCurrentSnapshot(olderSnapshot);
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    };
+
+                    Runnable installNewer = () -> {
+                        awaitBarrier(barrier);
+                        try {
+                            persistentState.setCurrentSnapshot(newerSnapshot);
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    };
+
+                    Future<?> olderFuture = pool.submit(installOlder);
+                    Future<?> newerFuture = pool.submit(installNewer);
+                    awaitFutures(olderFuture, newerFuture);
+
+                    assertThat(persistentState.getCurrentSnapshot()).isPresent();
+                    assertThat(persistentState.getCurrentSnapshot().get().getLastIndex()).isEqualTo(newerIndex);
+                }
+            }
         }
     }
 

@@ -21,7 +21,7 @@ public class InMemoryPersistentState<I> implements PersistentState<I> {
     private final LogStorage logStorage;
     private final AtomicReference<Term> currentTerm;
     private final AtomicReference<I> votedFor;
-    private InMemorySnapshot currentSnapshot;
+    private volatile InMemorySnapshot currentSnapshot;
     private List<SnapshotInstalledListener> snapshotInstalledListeners;
 
     public InMemoryPersistentState(I id) {
@@ -75,7 +75,7 @@ public class InMemoryPersistentState<I> implements PersistentState<I> {
     }
 
     @Override
-    public void setCurrentSnapshot(Snapshot nextSnapshot) {
+    public synchronized void setCurrentSnapshot(Snapshot nextSnapshot) {
         // no point installing a snapshot if we've already gone past that point
         if (currentSnapshot != null && nextSnapshot.getLastIndex() <= currentSnapshot.getLastIndex()) {
             LOGGER.debug("Not installing snapshot that would not advance us (currentSnapshot.getLastIndex() == {}, nextSnapshot.getLastLogIndex() == {}",

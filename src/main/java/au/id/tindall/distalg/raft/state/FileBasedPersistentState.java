@@ -251,7 +251,7 @@ public class FileBasedPersistentState<I> implements PersistentState<I>, AutoClos
     }
 
     @Override
-    public void setCurrentSnapshot(Snapshot nextSnapshot) throws IOException {
+    public synchronized void setCurrentSnapshot(Snapshot nextSnapshot) throws IOException {
         if (snapshotIsNotLaterThanCurrentSnapshot(nextSnapshot)) {
             LOGGER.debug("Not installing snapshot that would not advance us (currentSnapshot.getLastIndex() == {}, nextSnapshot.getLastLogIndex() == {}",
                     currentSnapshot.get().getLastIndex(), nextSnapshot.getLastIndex());
